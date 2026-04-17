@@ -1385,9 +1385,12 @@ async function sendResult(action) {
           const resp = await fetch('/drs/download/' + doc.drsKey, { credentials: 'include' });
           if (resp.ok) documentBlob = await resp.blob();
         }
-      } else if (doc.source === 'system' && doc.downloadLink) {
-        const resp = await fetch(doc.downloadLink, { credentials: 'include' });
-        if (resp.ok) documentBlob = await resp.blob();
+      } else if (doc.source === 'system') {
+        const dlUrl = doc.downloadLink || (doc.fileId ? '/drs/download/' + doc.fileId : null);
+        if (dlUrl) {
+          const resp = await fetch(dlUrl, { credentials: 'include' });
+          if (resp.ok) documentBlob = await resp.blob();
+        }
       }
     } catch (e) {
       console.warn('[DocBrowser] Blob fetch failed, sending metadata only:', e);
