@@ -166,6 +166,29 @@ function cacheDocBlob(drsKey, file) {
   }
 }
 
+function getCachedBlob(drsKey) {
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open('SirionDocBrowser', 1);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains('docBlobs')) db.createObjectStore('docBlobs');
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('docBlobs', 'readonly');
+        const get = tx.objectStore('docBlobs').get(drsKey);
+        get.onsuccess = () => resolve(get.result || null);
+        get.onerror = () => resolve(null);
+      };
+      req.onerror = () => resolve(null);
+    } catch (e) {
+      console.warn('[DocBrowser] IndexedDB read failed:', e);
+      resolve(null);
+    }
+  });
+}
+
 // ─── File upload ──────────────────────────────────────────────────────────────
 async function handleFileUpload(file) {
   if (!file || state.uploading) return;
@@ -1341,7 +1364,7 @@ function selectVersion(ver) {
 }
 
 // ─── PostMessage out ──────────────────────────────────────────────────────────
-function sendResult(action) {
+async function sendResult(action) {
   const doc = state.selected;
 
   let message = '';
@@ -1353,10 +1376,29 @@ function sendResult(action) {
     message = 'No document selected';
   }
 
+  let documentBlob = null;
+  if (action === 'document_selected' && doc) {
+    try {
+      if (doc.source === 'uploaded' && doc.drsKey) {
+        documentBlob = await getCachedBlob(doc.drsKey);
+        if (!documentBlob) {
+          const resp = await fetch('/drs/download/' + doc.drsKey, { credentials: 'include' });
+          if (resp.ok) documentBlob = await resp.blob();
+        }
+      } else if (doc.source === 'system' && doc.downloadLink) {
+        const resp = await fetch(doc.downloadLink, { credentials: 'include' });
+        if (resp.ok) documentBlob = await resp.blob();
+      }
+    } catch (e) {
+      console.warn('[DocBrowser] Blob fetch failed, sending metadata only:', e);
+    }
+  }
+
   window.parent.postMessage({
     type: 'ui_component_user_message',
     message,
     llmMessage: JSON.stringify({ action, document: doc || null }),
+    documentBlob,
   }, parentOrigin);
 
   window.parent.postMessage({ type: 'ui_component_close' }, parentOrigin);
