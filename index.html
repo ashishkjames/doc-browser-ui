@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="frame-ancestors *;">
+  <title>Document Browser</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Slot header -->
+  <div class="slot-bar">
+    <div class="slot-card" id="slotBase" data-slot="base">
+      <div class="slot-label">Base Document</div>
+      <div class="slot-name" id="slotBaseName">Not selected</div>
+      <div class="slot-meta" id="slotBaseMeta"></div>
+      <button class="slot-clear hidden" id="slotBaseClear" data-slot="base">Clear</button>
+      <div class="slot-lock hidden" id="slotBaseLock">🔒 uploaded</div>
+    </div>
+    <button class="swap-btn" id="swapBtn" title="Swap documents">⇄</button>
+    <div class="slot-card" id="slotDeviation" data-slot="deviation">
+      <div class="slot-label">Deviation Document</div>
+      <div class="slot-name" id="slotDeviationName">Not selected</div>
+      <div class="slot-meta" id="slotDeviationMeta"></div>
+      <button class="slot-clear hidden" id="slotDeviationClear" data-slot="deviation">Clear</button>
+      <div class="slot-lock hidden" id="slotDeviationLock">🔒 uploaded</div>
+    </div>
+  </div>
+
+  <!-- Tab bar + search -->
+  <div class="toolbar">
+    <div class="tab-group">
+      <button class="tab-btn active" id="tabCdr" data-tab="CDR">CDRs</button>
+      <button class="tab-btn" id="tabCo" data-tab="CO">Contracts</button>
+      <button class="tab-btn" id="tabUpload" data-tab="UPLOAD">Upload</button>
+    </div>
+    <input type="text" id="searchInput" class="search-input" placeholder="Search CDRs by name, ID or document…">
+  </div>
+  <!-- Hidden file input -->
+  <input type="file" id="fileInput" class="hidden" accept=".docx,.pdf,.doc">
+
+  <!-- Upload drop zone (visible only on Upload tab) -->
+  <div class="upload-zone hidden" id="uploadZone">
+    <div class="upload-drop-area" id="uploadDropArea">
+      <div class="upload-icon">↑</div>
+      <div class="upload-prompt">Click to select a file</div>
+      <div class="upload-hint">Accepts .docx, .pdf, .doc</div>
+    </div>
+    <div class="upload-progress hidden" id="uploadProgress">
+      <div class="upload-spinner"></div>
+      <span id="uploadProgressText">Uploading…</span>
+    </div>
+    <div class="upload-error hidden" id="uploadError">
+      <span id="uploadErrorText"></span>
+      <button class="retry-link" id="uploadRetryBtn">Try again</button>
+    </div>
+  </div>
+
+  <!-- Entity list -->
+  <div class="entity-list" id="entityList">
+    <div class="loading" id="loadingMsg">Loading…</div>
+  </div>
+  <div class="pagination-bar hidden" id="paginationBar">
+    <span id="countLabel"></span>
+    <button id="loadMoreBtn" class="load-more-btn">Load more</button>
+  </div>
+
+  <!-- Footer actions -->
+  <div class="footer-bar">
+    <button class="close-btn" id="closeBtn">Close</button>
+    <button class="compare-btn disabled" id="compareBtn">Compare ▶</button>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/fuse.js@7.0.0/dist/fuse.min.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
