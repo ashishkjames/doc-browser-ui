@@ -1,16 +1,16 @@
 /**
- * doc_comparator_browser_v1
+ * doc_browser_single_select_v1
  *
- * Dual-slot document browser for the Doc Comparator agent.
+ * Single-select document browser for AgentOS agents.
  * Calls Sirion v2/v3 APIs directly from the iframe (session cookie auth).
  *
  * PostMessage in (from agent):
- *   { type: "ui_component_render", payload: { slots, activeSlot, filters,
- *     initialTab, expandEntity, searchText } }
+ *   { type: "ui_component_render", payload: { selected, initialTab,
+ *     expandEntity, searchText, filters } }
  *
  * PostMessage out (to agent):
  *   { type: "ui_component_user_message", message, llmMessage }  +  ui_component_close
- *   action values: "documents_selected" | "partial_selection"
+ *   action values: "document_selected" | "closed"
  */
 
 // ─── State ────────────────────────────────────────────────────────────────────
@@ -18,20 +18,18 @@ let parentOrigin = '*';
 let _pendingReload = false;
 
 const state = {
-  slots: { base: null, deviation: null },
-  activeSlot: 'base',
+  selected: null,
 
   tab: 'CDR',
   searchTerm: '',
   preFilters: null,
 
-  entities: [],        // title-matched entities from API
+  entities: [],
   offset: 0,
   pageSize: 15,
-  hasMore: false,      // from API's `next` boolean
+  hasMore: false,
 
-  // Phase 2: continuous background doc-name scan
-  docMatchEntities: [],  // entities found via doc name match
+  docMatchEntities: [],
   scanning: false,
   scanAbort: null,
   scanProgress: { checked: 0, found: 0 },
@@ -40,10 +38,6 @@ const state = {
   uploading: false,
   searchTimer: null,
 
-  // Generation counter — incremented on every intentional new load.
-  // In-flight requests from a previous generation discard their results
-  // so a slow DOMContentLoaded loadEntities can never overwrite a faster
-  // handleExpandEntity result that started after it.
   loadSeq: 0,
 };
 
@@ -51,39 +45,32 @@ const state = {
 function applyPayload(payload) {
   console.log('[DocBrowser] applyPayload:', JSON.stringify(payload).substring(0, 300));
 
-  // Cancel the DOMContentLoaded safety-net timer — we have a real payload now
   if (state._domReadyTimer) {
     clearTimeout(state._domReadyTimer);
     state._domReadyTimer = null;
   }
 
-  const { slots, activeSlot, initialTab, expandEntity, searchText, pendingSearchHint } = payload || {};
+  const { selected, initialTab, expandEntity, searchText, pendingSearchHint } = payload || {};
 
-  // If CDR tab is hidden (unavailable tenant), never switch back to CDR
   const cdrTabHidden = document.getElementById('tabCdr')?.style.display === 'none';
   const requestedTab = (initialTab === 'CO' || cdrTabHidden) ? 'CO' : 'CDR';
   const tabChanged   = requestedTab !== state.tab;
 
-  if (slots) {
-    state.slots.base      = slots.base      || null;
-    state.slots.deviation = slots.deviation || null;
+  if (selected) {
+    state.selected = selected;
   }
-  state.activeSlot = activeSlot || (state.slots.base ? 'deviation' : 'base');
   state.pendingSearchHint = pendingSearchHint || null;
 
   if (tabChanged) {
     state.tab = requestedTab;
   }
 
-  renderSlots();
+  updateSelectButton();
   renderTabs();
 
-  // Cancel any running scan when new payload arrives
   cancelDocScan();
 
   if (payload.triggerUpload) {
-    state.activeSlot = payload.triggerUpload || state.activeSlot;
-    renderSlots();
     switchTab('UPLOAD');
     return;
   }
@@ -107,7 +94,6 @@ function applyPayload(payload) {
     return;
   }
 
-  // No expandEntity or searchText — load the default unfiltered list
   loadEntities(true);
   if (state.pendingSearchHint) {
     setTimeout(() => showSearchHintChip(), 100);
@@ -162,10 +148,10 @@ function setUploadError(msg) {
   document.getElementById('uploadErrorText').textContent = msg + '  ';
 }
 
-// ─── IndexedDB blob cache (for redline) ──────────────────────────────────────
+// ─── IndexedDB blob cache ─────────────────────────────────────────────────────
 function cacheDocBlob(drsKey, file) {
   try {
-    const req = indexedDB.open('SirionDocComparator', 1);
+    const req = indexedDB.open('SirionDocBrowser', 1);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
       if (!db.objectStoreNames.contains('docBlobs')) db.createObjectStore('docBlobs');
@@ -184,7 +170,6 @@ function cacheDocBlob(drsKey, file) {
 async function handleFileUpload(file) {
   if (!file || state.uploading) return;
   document.getElementById('fileInput').value = '';
-  const slot = state.activeSlot;
   state.uploading = true;
   setUploadUploading(file.name);
 
@@ -204,18 +189,14 @@ async function handleFileUpload(file) {
     const drsKey = data?.data?.key;
     if (!drsKey) throw new Error('Upload succeeded but no DRS key was returned.');
 
-    state.slots[slot] = {
+    state.selected = {
       source: 'uploaded',
       documentName: file.name,
       drsKey,
-      locked: true,
     };
     cacheDocBlob(drsKey, file);
     state.uploading = false;
-    renderSlots();
-
-    const other = slot === 'base' ? 'deviation' : 'base';
-    if (!state.slots[other]) state.activeSlot = other;
+    updateSelectButton();
     switchTab('CDR');
   } catch (err) {
     state.uploading = false;
@@ -224,7 +205,6 @@ async function handleFileUpload(file) {
 }
 
 // ─── Expand entity by ID (from agent payload) ─────────────────────────────────
-// docFilter: optional doc name to pre-filter within the expanded entity (from orchestrator searchText)
 async function handleExpandEntity(entityId, docFilter) {
   console.log('[DocBrowser] handleExpandEntity:', entityId);
 
@@ -236,8 +216,6 @@ async function handleExpandEntity(entityId, docFilter) {
     renderTabs();
   }
 
-  // Claim this generation — any in-flight loadEntities will see mySeq !== state.loadSeq
-  // and discard its results, preventing the DOMContentLoaded unfiltered load from overwriting us.
   const mySeq = ++state.loadSeq;
   state.loading = true;
   showLoading(true);
@@ -248,7 +226,7 @@ async function handleExpandEntity(entityId, docFilter) {
       fetchEntities(true).catch(() => null),
     ]);
 
-    if (mySeq !== state.loadSeq) return;  // something newer started
+    if (mySeq !== state.loadSeq) return;
 
     let listEntities = [];
     if (listData) {
@@ -257,14 +235,12 @@ async function handleExpandEntity(entityId, docFilter) {
       listEntities = rows.map(row => buildEntityFromRow(row));
     }
 
-    // If direct GET failed, try finding it in the filtered list or scan pages as fallback
     let targetEntity = targetEntityDirect;
     if (!targetEntity) {
       const inList = listEntities.find(e => e.id === entityId.toUpperCase() || e.id === entityId);
       if (inList) {
         targetEntity = inList;
       } else {
-        // Neither direct GET nor filtered list found it — scan pages (handles 500s and pagination gaps)
         targetEntity = await findEntityInPages(entityId).catch(() => null);
         if (mySeq !== state.loadSeq) return;
       }
@@ -312,7 +288,6 @@ async function fetchEntities(reset, signal) {
     ? '/b2bapi/v3/contract-draft-requests/search'
     : '/b2bapi/v2/contracts/search';
 
-  // Progressive limit reduction on 504: try pageSize → 10 → 5
   const limits = [state.pageSize];
   if (state.pageSize > 10) limits.push(10);
   if (state.pageSize > 5)  limits.push(5);
@@ -324,9 +299,7 @@ async function fetchEntities(reset, signal) {
       body.filters = [{ apiName: state.tab === 'CDR' ? 'title' : 'name', value: term, negate: false }];
     }
 
-    // #region agent log
     console.log('[DocBrowser] fetchEntities:', url, JSON.stringify(body), li > 0 ? '(retry limit=' + limit + ')' : '');
-    // #endregion
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const fetchOpts = {
@@ -336,8 +309,6 @@ async function fetchEntities(reset, signal) {
         credentials: 'include',
       };
 
-      // Hard per-attempt timeout — without this, a hanging backend (no 504, just silence)
-      // freezes the entire UI forever since fetch() has no built-in timeout.
       const ac = new AbortController();
       const FETCH_TIMEOUT_MS = 15000;
       const timeoutId = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS);
@@ -351,25 +322,20 @@ async function fetchEntities(reset, signal) {
       } catch (networkErr) {
         clearTimeout(timeoutId);
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        // Treat timeout (AbortError from our own controller) as a 504-equivalent
         const isTimeout = networkErr.name === 'AbortError';
         if (isTimeout || attempt === 0) {
-          // #region agent log
           console.log('[DocBrowser] fetchEntities ' + (isTimeout ? 'timeout' : 'network error') + ', retrying in 3s:', networkErr.message);
-          // #endregion
           await new Promise(r => setTimeout(r, 3000));
-          if (isTimeout && li < limits.length - 1) break; // try smaller limit immediately
+          if (isTimeout && li < limits.length - 1) break;
           continue;
         }
         throw new Error(`Network error calling ${url}: ${networkErr.message}`);
       }
 
       if (resp.status === 504 && (attempt === 0 || li < limits.length - 1)) {
-        // #region agent log
         console.log('[DocBrowser] fetchEntities 504 — attempt=' + attempt + ' limit=' + limit + ' nextLimit=' + (limits[li + 1] || 'none'));
-        // #endregion
         await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));
-        if (attempt > 0) break; // move to next (smaller) limit
+        if (attempt > 0) break;
         continue;
       }
 
@@ -456,22 +422,18 @@ function detectEntityId(term) {
 }
 
 // ─── Compound query detection ─────────────────────────────────────────────────
-// Handles: "xyz doc in CDR27593", "CDR27577 assembly agreement", "NDA template CO711977"
-// Returns { entityId, docTerm } when both an ID and a doc name are present; else null.
 function detectCompoundQuery(term) {
   if (!term) return null;
   const t = term.trim();
-  // Look for a CDR or CO ID anywhere in the string
   const idMatch = t.match(/\b(CDR\d+|CO\d+)\b/i);
   if (!idMatch) return null;
   const entityId = idMatch[1].toUpperCase();
-  // Remove the ID and surrounding prepositions/filler to get the doc term
   const docTerm = t
     .replace(idMatch[0], '')
     .replace(/\b(in|from|of|at|on|within|inside)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!docTerm) return null; // pure ID — let detectEntityId handle it
+  if (!docTerm) return null;
   return { entityId, docTerm };
 }
 
@@ -485,7 +447,7 @@ function buildEntityFromRow(row) {
     name:       parseCompound(rawName),
     status:     parseCompound(status),
     s_uuid:     row.s_uuid || null,
-    entityType: state.tab,   // stamp the tab this entity belongs to at creation time
+    entityType: state.tab,
     expanded:   false,
     docsLoaded: false,
     docs:       [],
@@ -503,7 +465,7 @@ async function loadEntities(reset) {
 
   if (reset) { cancelDocScan(); cancelBgDocCounts(); }
   state.loading = true;
-  const mySeq = ++state.loadSeq;  // claim this generation
+  const mySeq = ++state.loadSeq;
 
   try {
     if (reset) {
@@ -515,15 +477,13 @@ async function loadEntities(reset) {
       showLoading(true);
     }
 
-    // Pure ID shortcut (e.g. "CDR27593", "27593")
     const entityId = reset ? detectEntityId(state.searchTerm) : null;
     if (entityId) {
       let single = await fetchEntityById(entityId);
-      // v2 GET returns 500 for some CDRs — fall back to scanning CDR pages client-side
       if (!single) {
         single = await findEntityInPages(entityId);
       }
-      if (mySeq !== state.loadSeq) return;  // superseded
+      if (mySeq !== state.loadSeq) return;
       if (single) {
         state.entities  = [single];
         state.offset    = 1;
@@ -532,20 +492,18 @@ async function loadEntities(reset) {
         backgroundFetchDocCounts([single]);
         return;
       }
-      // ID not found at all — show empty state (will fall through to finally)
     }
 
-    // Compound query: entity ID + doc name (e.g. "assembly agreement CDR27577")
     const compound = reset && !entityId ? detectCompoundQuery(state.searchTerm) : null;
     if (compound) {
       let single = await fetchEntityById(compound.entityId);
       if (!single) single = await findEntityInPages(compound.entityId);
-      if (mySeq !== state.loadSeq) return;  // superseded
+      if (mySeq !== state.loadSeq) return;
       if (single) {
         single.expanded = true;
         await expandEntityDocs(single, false);
         single.docFilter = compound.docTerm;
-        if (mySeq !== state.loadSeq) return;  // superseded
+        if (mySeq !== state.loadSeq) return;
         state.entities   = [single];
         state.offset     = 1;
         state.hasMore    = false;
@@ -555,7 +513,7 @@ async function loadEntities(reset) {
     }
 
     const data  = await fetchEntities(reset);
-    if (mySeq !== state.loadSeq) return;  // superseded by handleExpandEntity or new search
+    if (mySeq !== state.loadSeq) return;
 
     const rows  = data.data || data?.body?.data || (Array.isArray(data) ? data : []);
     state.hasMore = data.next === true;
@@ -574,7 +532,7 @@ async function loadEntities(reset) {
     backgroundFetchDocCounts(newEntities);
 
   } catch (err) {
-    if (mySeq !== state.loadSeq) return;  // superseded
+    if (mySeq !== state.loadSeq) return;
     console.error('[DocBrowser] loadEntities error:', err.message, err.stack);
     const is504 = err.message.includes('504') || err.message.includes('Gateway');
     const label = state.tab === 'CDR' ? 'CDRs' : 'Contracts';
@@ -588,8 +546,6 @@ async function loadEntities(reset) {
     state.loading = false;
     showLoading(false);
 
-    // Start doc-name scan even if the title search 504'd — the scan uses
-    // its own fetch calls so a transient title-search failure shouldn't block it.
     if (reset && mySeq === state.loadSeq && state.searchTerm.trim() && !detectEntityId(state.searchTerm)) {
       startDocScan(state.searchTerm.trim());
     }
@@ -602,7 +558,6 @@ async function loadEntities(reset) {
   }
 }
 
-// Fallback for CDR ID search when v2 GET returns 500
 async function findEntityInPages(entityId) {
   const searchUrl = state.tab === 'CDR'
     ? '/b2bapi/v3/contract-draft-requests/search'
@@ -705,21 +660,17 @@ async function backgroundFetchDocCounts(entities) {
 }
 
 // ─── Doc-name scan (Phase 2 search) ──────────────────────────────────────────
-// Fuse.js options for single-string doc name matching
 const FUSE_OPTS = { threshold: 0.4, ignoreLocation: true, includeScore: true };
 
 function matchDocName(name, term) {
   if (!name || !term) return false;
   const n = name.toLowerCase(), t = term.toLowerCase().trim();
 
-  // Fast path: strict substring
   if (n.includes(t)) return true;
 
-  // Token path: all words in term present individually (handles "agreement assembly")
   const tokens = t.split(/\s+/).filter(Boolean);
   if (tokens.length > 1 && tokens.every(tok => n.includes(tok))) return true;
 
-  // Fuzzy path via Fuse.js (handles typos, abbreviations)
   if (window.Fuse) {
     const fuse = new window.Fuse([name], FUSE_OPTS);
     return fuse.search(term).length > 0;
@@ -758,7 +709,6 @@ async function startDocScan(term) {
   }
 }
 
-// Fetch with timeout and retry on 504
 async function fetchWithRetry(url, opts, { maxRetries = 2, timeoutMs = 20000, signal } = {}) {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -769,9 +719,7 @@ async function fetchWithRetry(url, opts, { maxRetries = 2, timeoutMs = 20000, si
       const resp = await fetch(url, { ...opts, signal: ac.signal });
       clearTimeout(timer);
       if (resp.status === 504 && attempt < maxRetries) {
-        // #region agent log
         console.log('[DocBrowser][SCAN] 504 on ' + url + ' attempt=' + attempt + ' — retrying in ' + (2000 * (attempt + 1)) + 'ms');
-        // #endregion
         await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));
         continue;
       }
@@ -780,9 +728,7 @@ async function fetchWithRetry(url, opts, { maxRetries = 2, timeoutMs = 20000, si
       clearTimeout(timer);
       if (e.name === 'AbortError' && signal?.aborted) throw e;
       if (attempt >= maxRetries) throw e;
-      // #region agent log
       console.log('[DocBrowser][SCAN] fetch error ' + url + ' attempt=' + attempt + ' err=' + e.message + ' — retrying');
-      // #endregion
       await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));
     }
   }
@@ -857,7 +803,6 @@ async function scanDocNamesForEntities(term, signal) {
     const rowMap = {};
     for (const row of candidates) rowMap[parseCompound(row.id || '')] = row;
 
-    // Fire ALL candidates in parallel, retry failures in waves
     let pending = candidates.map(row => parseCompound(row.id || ''));
     let waveNum = 0;
     let newFound = false;
@@ -922,14 +867,12 @@ async function scanDocNamesForEntities(term, signal) {
       }
     }
 
-    // After all waves, count any remaining as skipped
     if (pending.length > 0) {
       state.scanProgress.skipped = (state.scanProgress.skipped || 0) + pending.length;
       state.scanProgress.checked += pending.length;
       console.log('[DocBrowser][SCAN] ' + pending.length + ' still failed after ' + MAX_WAVES + ' waves: ' + pending.join(', '));
     }
 
-    // Count already-seen entities (from title search) as checked too
     state.scanProgress.checked += (rows.length - candidates.length);
     state.scanProgress.found = state.docMatchEntities.length;
     renderEntityList();
@@ -1036,47 +979,9 @@ function parseCompound(val) {
 }
 
 // ─── Rendering ────────────────────────────────────────────────────────────────
-function renderSlots() {
-  for (const slot of ['base', 'deviation']) {
-    const sel    = state.slots[slot];
-    const card   = document.getElementById(slot === 'base' ? 'slotBase' : 'slotDeviation');
-    const nameEl = document.getElementById(slot === 'base' ? 'slotBaseName' : 'slotDeviationName');
-    const metaEl = document.getElementById(slot === 'base' ? 'slotBaseMeta' : 'slotDeviationMeta');
-    const clearBtn = document.getElementById(slot === 'base' ? 'slotBaseClear' : 'slotDeviationClear');
-    const lockEl = document.getElementById(slot === 'base' ? 'slotBaseLock' : 'slotDeviationLock');
-
-    card.classList.remove('active-base', 'active-deviation', 'filled-base', 'filled-deviation');
-    if (state.activeSlot === slot) {
-      card.classList.add(`active-${slot}`);
-    } else if (sel) {
-      card.classList.add(`filled-${slot}`);
-    }
-
-    if (sel) {
-      nameEl.textContent = sel.documentName || sel.name || `fileId ${sel.fileId}`;
-      nameEl.classList.remove('empty');
-      const version = sel.versionLabel ? ` · ${sel.versionLabel}` : '';
-      metaEl.textContent = `${sel.entityId || ''}${version}`;
-      if (sel.locked) {
-        clearBtn.classList.add('hidden');
-        lockEl.classList.remove('hidden');
-      } else {
-        clearBtn.classList.remove('hidden');
-        lockEl.classList.add('hidden');
-      }
-    } else {
-      nameEl.textContent = 'Not selected';
-      nameEl.classList.add('empty');
-      metaEl.textContent = '';
-      clearBtn.classList.add('hidden');
-      lockEl.classList.add('hidden');
-    }
-  }
-
-  const both = state.slots.base && state.slots.deviation;
-  document.getElementById('compareBtn').classList.toggle('disabled', !both);
-  const either = state.slots.base || state.slots.deviation;
-  document.getElementById('swapBtn').disabled = !either;
+function updateSelectButton() {
+  const btn = document.getElementById('selectBtn');
+  if (btn) btn.classList.toggle('disabled', !state.selected);
 }
 
 function renderTabs() {
@@ -1110,7 +1015,6 @@ function scoreEntity(entity, term) {
   const name = (entity.name || '').toLowerCase();
   const id = (entity.id || '').toLowerCase();
 
-  // ID exact match → highest priority
   if (id === t || id === t.replace(/^(cdr|co)/, '')) return 100;
 
   if (entity.isDocMatch) {
@@ -1131,7 +1035,6 @@ function scoreEntity(entity, term) {
     return best;
   }
 
-  // Title matches
   if (name === t) return 95;
   if (name.startsWith(t)) return 90;
   if (name.includes(t)) return 80;
@@ -1147,7 +1050,6 @@ function renderEntityList() {
   const isSearching = !!state.searchTerm.trim();
   const term = state.searchTerm.trim();
 
-  // Merge title results and doc-match results into one list, deduplicated
   const seen = new Set();
   const merged = [];
   for (const e of state.entities) {
@@ -1157,7 +1059,6 @@ function renderEntityList() {
     if (!seen.has(e.id)) { seen.add(e.id); merged.push(e); }
   }
 
-  // Sort by relevance when searching; preserve original order when browsing
   if (isSearching) {
     merged.sort((a, b) => scoreEntity(b, term) - scoreEntity(a, term));
   }
@@ -1173,7 +1074,6 @@ function renderEntityList() {
     frag.appendChild(div);
   }
 
-  // Prominent centered scan state when no results found yet
   if (state.scanning && !hasResults) {
     const { checked, found, skipped } = state.scanProgress;
     const label = state.tab === 'CDR' ? 'CDRs' : 'Contracts';
@@ -1199,7 +1099,6 @@ function renderEntityList() {
     }
   }
 
-  // Compact progress row appended below results once some are found
   if (state.scanning && hasResults) {
     const scanRow = document.createElement('div');
     scanRow.className = 'scan-list-indicator';
@@ -1212,7 +1111,6 @@ function renderEntityList() {
   list.innerHTML = '';
   list.appendChild(frag);
 
-  // Pagination bar
   const bar = document.getElementById('paginationBar');
   bar.classList.toggle('hidden', !state.hasMore && merged.length === 0);
   if (!bar.classList.contains('hidden')) {
@@ -1276,7 +1174,6 @@ function buildEntityDocs(entity) {
     return wrap;
   }
 
-  // Inline doc filter — only show when there are multiple documents
   if (entity.docs.length > 1) {
     const filterRow = document.createElement('div');
     filterRow.className = 'doc-filter-row';
@@ -1287,7 +1184,6 @@ function buildEntityDocs(entity) {
     filterInput.value = entity.docFilter || '';
     filterInput.addEventListener('input', (e) => {
       entity.docFilter = e.target.value;
-      // Update just the doc list below without full re-render
       const nextSibling = wrap;
       const newWrap = buildEntityDocs(entity);
       nextSibling.replaceWith(newWrap);
@@ -1298,12 +1194,10 @@ function buildEntityDocs(entity) {
     wrap.appendChild(filterRow);
   }
 
-  // Apply inline doc filter (with fuzzy matching via Fuse.js when available)
   const filterTerm = entity.docFilter ? entity.docFilter.trim() : '';
   let visibleDocs;
   if (filterTerm) {
     if (window.Fuse) {
-      // Build a Fuse index over basenames + all version names for rich fuzzy search
       const searchItems = entity.docs.map(g => ({
         clusterId: g.clusterId,
         baseName: g.baseName,
@@ -1315,7 +1209,6 @@ function buildEntityDocs(entity) {
         ignoreLocation: true
       });
       const hits = new Set(fuse.search(filterTerm).map(r => r.item.clusterId));
-      // Union with strict substring matches to avoid Fuse false-negatives
       entity.docs.forEach(g => {
         if (g.baseName.toLowerCase().includes(filterTerm.toLowerCase()) ||
             g.versions.some(v => v.name.toLowerCase().includes(filterTerm.toLowerCase()))) {
@@ -1345,11 +1238,8 @@ function buildEntityDocs(entity) {
     const single = group.versionCount === 1;
     const topVer = group.versions[0];
 
-    const selBaseVersion     = group.versions.find(v => v.fileId === state.slots.base?.fileId);
-    const selDeviationVersion = group.versions.find(v => v.fileId === state.slots.deviation?.fileId);
-    const selVersion         = selBaseVersion || selDeviationVersion;
+    const isSelected = group.versions.some(v => v.fileId === state.selected?.fileId);
 
-    // Highlight groups that matched by doc name — from Phase 2 scan OR from compound/docFilter query
     const isDocMatchHighlight =
       (entity.isDocMatch && entity.docMatchIds?.has(group.clusterId)) ||
       (entity.docFilter && matchDocName(group.baseName, entity.docFilter));
@@ -1369,7 +1259,7 @@ function buildEntityDocs(entity) {
       ${single
         ? `<span class="doc-version-badge">${esc(topVer.versionLabel)}</span>`
         : `<span class="doc-version-count">${group.versionCount} versions</span>`}
-      ${selVersion ? `<span class="slot-chip ${selBaseVersion ? 'base' : 'deviation'}">${selBaseVersion ? 'Base' : 'Deviation'}</span>` : ''}
+      ${isSelected ? `<span class="doc-version-badge" style="background:#D9EBF7;color:var(--base-color);font-weight:600">Selected</span>` : ''}
     `;
 
     if (single) {
@@ -1393,11 +1283,8 @@ function buildEntityDocs(entity) {
 
 function buildVersionRow(ver) {
   const row = document.createElement('div');
-  const isBase      = state.slots.base?.fileId === ver.fileId;
-  const isDeviation = state.slots.deviation?.fileId === ver.fileId;
-  row.className = 'version-row' +
-    (isBase      ? ' selected-base'      : '') +
-    (isDeviation ? ' selected-deviation' : '');
+  const isSelected = state.selected?.fileId === ver.fileId;
+  row.className = 'version-row' + (isSelected ? ' selected' : '');
 
   row.innerHTML = `
     <div class="version-radio"></div>
@@ -1438,20 +1325,7 @@ function removeSearchHintChip() {
 
 // ─── Selection ────────────────────────────────────────────────────────────────
 function selectVersion(ver) {
-  const slot = state.activeSlot;
-
-  if (state.slots[slot]?.locked && state.slots[slot]?.source === 'uploaded') {
-    flashWarning(`This slot has an uploaded document. Clear it first to select a system document.`);
-    return;
-  }
-
-  const other = slot === 'base' ? 'deviation' : 'base';
-  if (state.slots[other]?.fileId === ver.fileId) {
-    flashWarning('That document is already selected for the other slot. Choose a different version.');
-    return;
-  }
-
-  state.slots[slot] = {
+  state.selected = {
     fileId:       ver.fileId,
     entityId:     ver.entityId,
     entityType:   ver.entityType,
@@ -1460,60 +1334,29 @@ function selectVersion(ver) {
     versionLabel: ver.versionLabel,
     downloadLink: ver.downloadLink || null,
     source:       'system',
-    locked:       false,
   };
 
-  if (!state.slots[other]) {
-    state.activeSlot = other;
-    if (state.pendingSearchHint) showSearchHintChip();
-  }
-
-  renderSlots();
-  renderEntityList();
-}
-
-function clearSlot(slot) {
-  state.slots[slot] = null;
-  state.activeSlot  = slot;
-  renderSlots();
-  renderEntityList();
-}
-
-function swapSlots() {
-  const tmp = state.slots.base;
-  state.slots.base      = state.slots.deviation;
-  state.slots.deviation = tmp;
-  renderSlots();
+  updateSelectButton();
   renderEntityList();
 }
 
 // ─── PostMessage out ──────────────────────────────────────────────────────────
-function slotLabel(slot) {
-  if (!slot) return 'not selected';
-  const ver  = slot.versionLabel ? ` ${slot.versionLabel}` : '';
-  const ref  = slot.source === 'uploaded' ? '[uploaded]' : `[${slot.entityId || ''}]`;
-  return `${slot.documentName}${ver} ${ref}`;
-}
-
 function sendResult(action) {
-  const { base, deviation } = state.slots;
+  const doc = state.selected;
 
   let message = '';
-  if (action === 'documents_selected') {
-    message = `Compare: Base="${slotLabel(base)}" vs Deviation="${slotLabel(deviation)}"`;
+  if (action === 'document_selected' && doc) {
+    const ver  = doc.versionLabel ? ` ${doc.versionLabel}` : '';
+    const ref  = doc.source === 'uploaded' ? '[uploaded]' : `[${doc.entityId || ''}]`;
+    message = `Selected: ${doc.documentName}${ver} ${ref}`;
   } else {
-    const parts = [];
-    if (base) parts.push(`Base: ${slotLabel(base)}`);
-    else parts.push('Base: not selected');
-    if (deviation) parts.push(`Deviation: ${slotLabel(deviation)}`);
-    else parts.push('Deviation: not selected');
-    message = parts.join(', ');
+    message = 'No document selected';
   }
 
   window.parent.postMessage({
     type: 'ui_component_user_message',
     message,
-    llmMessage: JSON.stringify({ action, slots: { base, deviation } }),
+    llmMessage: JSON.stringify({ action, document: doc || null }),
   }, parentOrigin);
 
   window.parent.postMessage({ type: 'ui_component_close' }, parentOrigin);
@@ -1529,25 +1372,6 @@ function statusClass(s) {
   return '';
 }
 
-function flashWarning(msg) {
-  let t = document.getElementById('warnToast');
-  if (!t) {
-    t = document.createElement('div');
-    t.id = 'warnToast';
-    Object.assign(t.style, {
-      position: 'fixed', bottom: '60px', left: '50%', transform: 'translateX(-50%)',
-      background: '#fef3c7', border: '1px solid #f59e0b', borderRadius: '6px',
-      padding: '8px 16px', fontSize: '12px', color: '#92400e', zIndex: 9999,
-      boxShadow: '0 2px 8px rgba(0,0,0,0.12)', maxWidth: '80%', textAlign: 'center',
-    });
-    document.body.appendChild(t);
-  }
-  t.textContent = msg;
-  t.style.display = 'block';
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => { t.style.display = 'none'; }, 3500);
-}
-
 function esc(s) {
   if (!s) return '';
   const d = document.createElement('div');
@@ -1556,8 +1380,6 @@ function esc(s) {
 }
 
 // ─── CDR availability probe ───────────────────────────────────────────────────
-// Some tenants (e.g. IBM) don't have CDRs enabled — probe on startup and
-// auto-switch to CO tab if the CDR endpoint returns a non-2xx status.
 async function probeCdrAvailability() {
   try {
     const ac = new AbortController();
@@ -1578,7 +1400,6 @@ async function probeCdrAvailability() {
   } catch (e) {
     clearTimeout(0);
     console.log('[DocBrowser] CDR probe failed:', e.message);
-    // Timeout = assume CDRs exist but backend is slow; don't hide the tab
     if (e.name === 'AbortError') return true;
     return false;
   }
@@ -1588,7 +1409,6 @@ async function probeCdrAvailability() {
 document.addEventListener('DOMContentLoaded', async () => {
   console.log('[DocBrowser] DOMContentLoaded — waiting for render payload');
 
-  // Probe CDR availability; hide CDR tab and switch to CO if unavailable
   const cdrAvailable = await probeCdrAvailability();
   if (!cdrAvailable) {
     const cdrTab = document.getElementById('tabCdr');
@@ -1599,42 +1419,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  renderSlots();
+  updateSelectButton();
   renderTabs();
   updateSearchPlaceholder();
 
-  // Don't call loadEntities here — applyPayload handles it once the render
-  // message arrives. Firing it here races with expandEntity / searchText
-  // and causes the unfiltered list to overwrite the targeted result.
-  // Safety net: if no postMessage arrives within 1s, load the default list.
   state._domReadyTimer = setTimeout(() => {
     if (state.loadSeq === 0) {
       console.log('[DocBrowser] No render payload received — loading default list');
       loadEntities(true);
     }
   }, 1000);
-
-  document.getElementById('slotBase').addEventListener('click', (e) => {
-    if (e.target.closest('.slot-clear') || e.target.closest('.slot-lock')) return;
-    state.activeSlot = 'base';
-    renderSlots();
-  });
-  document.getElementById('slotDeviation').addEventListener('click', (e) => {
-    if (e.target.closest('.slot-clear') || e.target.closest('.slot-lock')) return;
-    state.activeSlot = 'deviation';
-    renderSlots();
-  });
-
-  document.getElementById('slotBaseClear').addEventListener('click', (e) => {
-    e.stopPropagation();
-    clearSlot('base');
-  });
-  document.getElementById('slotDeviationClear').addEventListener('click', (e) => {
-    e.stopPropagation();
-    clearSlot('deviation');
-  });
-
-  document.getElementById('swapBtn').addEventListener('click', swapSlots);
 
   document.getElementById('tabCdr').addEventListener('click', () => {
     if (state.tab === 'CDR') return;
@@ -1670,7 +1464,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('searchInput').addEventListener('input', (e) => {
     state.searchTerm = e.target.value;
-    // Immediate visual feedback — don't wait for debounce
     if (state.searchTerm.trim() && !state.loading) {
       const list = document.getElementById('entityList');
       if (list && !list.querySelector('.search-pending-indicator')) {
@@ -1686,9 +1479,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('loadMoreBtn').addEventListener('click', () => loadEntities(false));
 
-  document.getElementById('compareBtn').addEventListener('click', () => {
-    if (state.slots.base && state.slots.deviation) sendResult('documents_selected');
+  document.getElementById('selectBtn').addEventListener('click', () => {
+    if (state.selected) sendResult('document_selected');
   });
 
-  document.getElementById('closeBtn').addEventListener('click', () => sendResult('partial_selection'));
+  document.getElementById('closeBtn').addEventListener('click', () => sendResult('closed'));
 });

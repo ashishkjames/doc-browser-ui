@@ -8,25 +8,6 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <!-- Slot header -->
-  <div class="slot-bar">
-    <div class="slot-card" id="slotBase" data-slot="base">
-      <div class="slot-label">Base Document</div>
-      <div class="slot-name" id="slotBaseName">Not selected</div>
-      <div class="slot-meta" id="slotBaseMeta"></div>
-      <button class="slot-clear hidden" id="slotBaseClear" data-slot="base">Clear</button>
-      <div class="slot-lock hidden" id="slotBaseLock">🔒 uploaded</div>
-    </div>
-    <button class="swap-btn" id="swapBtn" title="Swap documents">⇄</button>
-    <div class="slot-card" id="slotDeviation" data-slot="deviation">
-      <div class="slot-label">Deviation Document</div>
-      <div class="slot-name" id="slotDeviationName">Not selected</div>
-      <div class="slot-meta" id="slotDeviationMeta"></div>
-      <button class="slot-clear hidden" id="slotDeviationClear" data-slot="deviation">Clear</button>
-      <div class="slot-lock hidden" id="slotDeviationLock">🔒 uploaded</div>
-    </div>
-  </div>
-
   <!-- Tab bar + search -->
   <div class="toolbar">
     <div class="tab-group">
@@ -68,7 +49,7 @@
   <!-- Footer actions -->
   <div class="footer-bar">
     <button class="close-btn" id="closeBtn">Close</button>
-    <button class="compare-btn disabled" id="compareBtn">Compare ▶</button>
+    <button class="select-btn disabled" id="selectBtn">Select ▶</button>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/fuse.js@7.0.0/dist/fuse.min.js"></script>

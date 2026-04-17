@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>doc_comparator_browser_v1 — Local Preview</title>
+  <title>doc_browser_single_select_v1 — Local Preview</title>
   <style>
     body { font-family: system-ui; background: #e5e7eb; display: flex; flex-direction: column; align-items: center; padding: 24px; gap: 16px; }
     h2 { font-size: 18px; color: #374151; }
@@ -21,8 +21,8 @@
   </style>
 </head>
 <body>
-  <h2>doc_comparator_browser_v1 — Preview</h2>
-  <p style="font-size:12px;color:#6b7280">Note: API calls require nwf2 session. Test layout and UX with mock data below.</p>
+  <h2>doc_browser_single_select_v1 — Preview</h2>
+  <p style="font-size:12px;color:#6b7280">Note: API calls require a Sirion session. Test layout and UX with mock data below.</p>
 
   <div class="frame-wrap">
     <iframe id="component" src="index.html"></iframe>
@@ -30,11 +30,11 @@
 
   <div class="controls">
     <button onclick="sendMsg('fresh')">Fresh start</button>
-    <button onclick="sendMsg('base-prefilled')">Base pre-filled</button>
-    <button onclick="sendMsg('both-prefilled')">Both pre-filled</button>
+    <button onclick="sendMsg('pre-selected')">Pre-selected</button>
     <button onclick="sendMsg('co-tab')" class="amber">CO tab</button>
     <button onclick="sendMsg('search')" class="amber">Pre-search: MSA</button>
     <button onclick="sendMsg('expand')" class="gray">Expand CDR27577</button>
+    <button onclick="sendMsg('upload')" class="gray">Upload mode</button>
   </div>
 
   <div class="log" id="log">PostMessage log will appear here…</div>
@@ -45,54 +45,34 @@
 
     const PAYLOADS = {
       fresh: {
-        slots: { base: null, deviation: null },
-        activeSlot: 'base',
+        selected: null,
         initialTab: 'CDR',
       },
-      'base-prefilled': {
-        slots: {
-          base: {
-            fileId: '264407', entityId: 'CDR27577', entityType: 'CDR',
-            documentName: 'Aggregation and currency test CLI template',
-            versionLabel: 'V1.0', source: 'system', locked: false
-          },
-          deviation: null
+      'pre-selected': {
+        selected: {
+          fileId: '264407', entityId: 'CDR27577', entityType: 'CDR',
+          documentName: 'Aggregation and currency test CLI template',
+          versionLabel: 'V1.0', source: 'system'
         },
-        activeSlot: 'deviation',
-        initialTab: 'CDR',
-      },
-      'both-prefilled': {
-        slots: {
-          base: {
-            fileId: '264407', entityId: 'CDR27577', entityType: 'CDR',
-            documentName: 'Aggregation and currency test CLI template',
-            versionLabel: 'V1.0', source: 'system', locked: false
-          },
-          deviation: {
-            fileId: '264410', entityId: 'CDR27577', entityType: 'CDR',
-            documentName: 'Aggregation and currency test CLI template',
-            versionLabel: 'V1.1', source: 'system', locked: false
-          }
-        },
-        activeSlot: 'base',
         initialTab: 'CDR',
       },
       'co-tab': {
-        slots: { base: null, deviation: null },
-        activeSlot: 'base',
+        selected: null,
         initialTab: 'CO',
       },
       search: {
-        slots: { base: null, deviation: null },
-        activeSlot: 'base',
+        selected: null,
         initialTab: 'CDR',
         searchText: 'MSA',
       },
       expand: {
-        slots: { base: null, deviation: null },
-        activeSlot: 'base',
+        selected: null,
         initialTab: 'CDR',
         expandEntity: 'CDR27577',
+      },
+      upload: {
+        selected: null,
+        triggerUpload: true,
       },
     };
 
@@ -111,15 +91,13 @@
         const data = JSON.parse(e.data.llmMessage || '{}');
         log.innerHTML = '<b>← Component sent:</b><br>' +
           'action: <b>' + data.action + '</b><br>' +
-          'base: ' + JSON.stringify(data.slots?.base) + '<br>' +
-          'deviation: ' + JSON.stringify(data.slots?.deviation);
+          'document: ' + JSON.stringify(data.document, null, 2);
       }
       if (e.data?.type === 'ui_component_close') {
         log.innerHTML += '<br><i>Component closed.</i>';
       }
     });
 
-    // Auto-send fresh on load
     frame.addEventListener('load', () => setTimeout(() => sendMsg('fresh'), 300));
   </script>
 </body>

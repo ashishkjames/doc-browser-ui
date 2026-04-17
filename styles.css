@@ -26,124 +26,6 @@ body {
   overflow: hidden;
 }
 
-/* ── Slot bar ─────────────────────────────────────── */
-.slot-bar {
-  display: flex;
-  gap: 8px;
-  padding: 10px 12px 8px;
-  background: var(--card-bg);
-  border-bottom: 1px solid var(--border);
-  align-items: stretch;
-  flex-shrink: 0;
-}
-
-.slot-card {
-  flex: 1;
-  border: 2px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 10px;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
-  position: relative;
-  min-width: 0;
-}
-
-.slot-card:hover { background: var(--hover); }
-
-.slot-card.active-base {
-  border-color: var(--base-color);
-  background: #D9EBF7;
-}
-.slot-card.active-deviation {
-  border-color: var(--deviation-color);
-  background: #fffbeb;
-}
-.slot-card.filled-base  { border-color: var(--base-color); }
-.slot-card.filled-deviation { border-color: var(--deviation-color); }
-
-.slot-label {
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--muted);
-  margin-bottom: 2px;
-}
-
-.slot-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: calc(100% - 50px);
-}
-
-.slot-card .slot-name.empty { color: var(--muted); font-weight: 400; }
-
-.slot-meta {
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 1px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.slot-clear {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  background: none;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font-size: 11px;
-  padding: 1px 6px;
-  cursor: pointer;
-  color: var(--muted);
-  transition: color 0.1s, border-color 0.1s;
-}
-.slot-clear:hover { color: #ef4444; border-color: #ef4444; }
-
-.slot-lock {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  font-size: 10px;
-  color: var(--muted);
-  background: var(--bg);
-  border-radius: 4px;
-  padding: 1px 6px;
-  border: 1px solid var(--border);
-}
-
-.active-indicator {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  margin-left: 6px;
-  vertical-align: middle;
-}
-.slot-card.active-base .active-indicator { background: var(--base-color); }
-.slot-card.active-deviation .active-indicator { background: var(--deviation-color); }
-
-.swap-btn {
-  background: none;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  width: 32px;
-  font-size: 16px;
-  cursor: pointer;
-  color: var(--muted);
-  flex-shrink: 0;
-  align-self: center;
-  transition: color 0.1s, border-color 0.1s;
-}
-.swap-btn:hover { color: var(--text); border-color: #94a3b8; }
-.swap-btn:disabled { opacity: 0.3; cursor: default; }
-
 /* ── Toolbar ──────────────────────────────────────── */
 .toolbar {
   display: flex;
@@ -329,15 +211,10 @@ body {
   position: relative;
   transition: border-color 0.1s;
 }
-.version-row.selected-base .version-radio {
+.version-row.selected .version-radio {
   border-color: var(--base-color);
   background: var(--base-color);
   box-shadow: 0 0 0 2px rgba(0,123,203,0.2);
-}
-.version-row.selected-deviation .version-radio {
-  border-color: var(--deviation-color);
-  background: var(--deviation-color);
-  box-shadow: 0 0 0 2px rgba(245,158,11,0.2);
 }
 
 .version-label {
@@ -371,17 +248,6 @@ body {
 /* Single-version inline (no expand needed) */
 .doc-group-row.single-version { cursor: pointer; }
 .doc-group-row.single-version .expand-icon { visibility: hidden; }
-
-/* Selection chip inside doc-group when already selected */
-.slot-chip {
-  font-size: 10px;
-  border-radius: 10px;
-  padding: 2px 7px;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-.slot-chip.base      { background: #D9EBF7; color: var(--base-color); }
-.slot-chip.deviation { background: #fffbeb; color: var(--deviation-color); }
 
 /* ── Pagination bar ───────────────────────────────── */
 .pagination-bar {
@@ -430,7 +296,7 @@ body {
 }
 .close-btn:hover { background: var(--hover); }
 
-.compare-btn {
+.select-btn {
   background: var(--base-color);
   color: #fff;
   border: none;
@@ -441,8 +307,8 @@ body {
   cursor: pointer;
   transition: background 0.15s, opacity 0.15s;
 }
-.compare-btn:hover { background: #0066A8; }
-.compare-btn.disabled { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
+.select-btn:hover { background: #0066A8; }
+.select-btn.disabled { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
 
 /* ── Doc count badge on entity row ───────────────────────────────── */
 .doc-count-badge {
