@@ -300,8 +300,63 @@ window.addEventListener('message', (e) => {
   if (e.data?.type === 'ui_component_render') {
     parentOrigin = e.origin || '*';
     applyPayload(e.data.payload || e.data.data || {});
+  } else if (e.data?.type === 'api_bridge_request') {
+    handleBridgeRequest(e.data, e.origin);
   }
 });
+
+// ─── API Bridge ──────────────────────────────────────────────────────────────
+async function handleBridgeRequest(req, origin) {
+  const { requestId, url, method, headers, body, responseType } = req;
+  const replyOrigin = origin || parentOrigin || '*';
+
+  if (typeof url !== 'string' || !url.startsWith('/')) {
+    window.parent.postMessage({
+      type: 'api_bridge_response',
+      requestId,
+      status: 0,
+      ok: false,
+      data: null,
+      error: 'Blocked: only relative URLs (starting with /) are allowed',
+    }, replyOrigin);
+    return;
+  }
+
+  try {
+    const opts = { method: method || 'GET', credentials: 'include' };
+    if (headers && typeof headers === 'object') opts.headers = headers;
+    if (body != null) opts.body = body;
+
+    const resp = await fetch(url, opts);
+    const msg = {
+      type: 'api_bridge_response',
+      requestId,
+      status: resp.status,
+      ok: resp.ok,
+      error: null,
+    };
+
+    const rt = (responseType || 'json').toLowerCase();
+    if (rt === 'blob') {
+      msg.blob = await resp.blob();
+    } else if (rt === 'text') {
+      msg.data = await resp.text();
+    } else {
+      msg.data = await resp.json();
+    }
+
+    window.parent.postMessage(msg, replyOrigin);
+  } catch (e) {
+    window.parent.postMessage({
+      type: 'api_bridge_response',
+      requestId,
+      status: 0,
+      ok: false,
+      data: null,
+      error: String(e),
+    }, replyOrigin);
+  }
+}
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 async function fetchEntities(reset, signal) {
@@ -1403,8 +1458,6 @@ async function sendResult(action) {
     llmMessage: JSON.stringify({ action, document: doc || null }),
     documentBlob,
   }, parentOrigin);
-
-  window.parent.postMessage({ type: 'ui_component_close' }, parentOrigin);
 }
 
 // ─── UI helpers ───────────────────────────────────────────────────────────────
